@@ -1,0 +1,55 @@
+[project]
+name = "tidal"
+version = "0.1.0"
+description = "Exactly-once streaming ingestion: Kafka-compatible source to a transactional Postgres sink, with event-time watermarks and compensating merges."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "confluent-kafka>=2.5",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.4",
+    "alembic>=1.13",
+    "sqlalchemy>=2.0",
+    "duckdb>=1.1",
+    "prometheus-client>=0.21",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[project.scripts]
+tidal-generator = "tidal.generator:main"
+tidal-consumer = "tidal.consumer:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tidal"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+plugins = []
+
+[[tool.mypy.overrides]]
+module = ["confluent_kafka.*", "duckdb.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

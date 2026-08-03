@@ -1,0 +1,45 @@
+# tidal
+
+Exactly-once streaming ingestion: a Kafka-compatible source (Redpanda) feeding Python
+consumers that land events in a transactional Postgres sink, with event-time watermarks
+and compensating merges for late data. No Flink, no Spark — the delivery semantics *are*
+the project, so they are built from first principles.
+
+See [`SPEC.md`](./SPEC.md) for the full design and phased build plan.
+
+## The two ideas
+
+1. **Offsets live in the sink, not in Kafka.** Data and consumer position advance in one
+   Postgres transaction, so a consumer dying mid-batch replays without double counting.
+   This sidesteps the dual-write problem instead of pretending two systems can be ordered.
+2. **Watermarks decide when a day is done.** `global_watermark = min(partition_watermarks)`,
+   with idle-partition detection so one silent partition can't freeze every window. Late
+   events are corrected via an O(1) compensating merge (`+ delta`, never a rebuild), with a
+   full `amendments` audit trail.
+
+## Quickstart (dev)
+
+Requires Docker and [uv](https://github.com/astral-sh/uv). On Windows, `uv` is invoked as
+`python -m uv`; use Git Bash for the `make` targets or run the underlying commands directly.
+
+```bash
+cp .env.example .env
+make up          # start Redpanda + Postgres, wait for health
+make migrate     # create the sink schema
+make smoke       # Phase 0 done-check: produce and consume one message
+make check       # ruff + mypy + pytest
+```
+
+## Status
+
+Phase 0 (scaffold) complete: docker-compose stack, Alembic schema, generator/consumer
+entrypoints, smoke test, and CI (ruff, mypy, pytest, Docker build). Phases 1-8 per `SPEC.md`.
+
+## Ports
+
+| Service  | Container | Host  |
+|----------|-----------|-------|
+| Redpanda | 29092     | 9092  |
+| Postgres | 5432      | 5433  |
+
+Host ports are offset (5433) to avoid colliding with a local Postgres.
