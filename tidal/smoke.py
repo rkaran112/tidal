@@ -1,15 +1,18 @@
 """Phase 0 done-check: produce one message and consume it back.
 
-Run with ``make smoke`` (or ``uv run python -m tidal.smoke``) against a running
-``make up`` stack. Exits non-zero if the round trip fails.
+Robust against a populated topic: the consumer manually assigns every partition
+and seeks to the *end* before the marker is produced, so it only ever reads the
+one new message rather than scanning history. Run with ``make smoke`` (or
+``uv run python -m tidal.smoke``) against a running ``make up`` stack.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+import uuid
 
-from confluent_kafka import KafkaError
+from confluent_kafka import KafkaError, TopicPartition
 
 from tidal.config import get_settings
 from tidal.kafka import ensure_topic, make_consumer, make_producer
@@ -19,21 +22,27 @@ def run_smoke() -> bool:
     settings = get_settings()
     ensure_topic(settings)
 
-    marker = "evt-smoke-0"
-    body = {"event_id": marker, "entity_id": "entity-smoke", "measure": "1"}
+    marker = f"evt-smoke-{uuid.uuid4()}"
+
+    # Assign all partitions at their current end, so we read only what we produce next.
+    consumer = make_consumer(settings, group=f"tidal-smoke-{uuid.uuid4()}")
+    ends = [
+        TopicPartition(
+            settings.topic,
+            p,
+            consumer.get_watermark_offsets(TopicPartition(settings.topic, p), timeout=10)[1],
+        )
+        for p in range(settings.partitions)
+    ]
+    consumer.assign(ends)
+
     producer = make_producer(settings)
-    producer.produce(
-        topic=settings.topic,
-        key=b"entity-smoke",
-        value=json.dumps(body).encode(),
-    )
+    body = {"event_id": marker, "entity_id": "entity-smoke", "measure": "1"}
+    producer.produce(topic=settings.topic, key=b"entity-smoke", value=json.dumps(body).encode())
     producer.flush(10)
 
-    consumer = make_consumer(settings, group="tidal-smoke")
-    consumer.subscribe([settings.topic])
     try:
-        deadline_polls = 30
-        for _ in range(deadline_polls):
+        for _ in range(30):
             msg = consumer.poll(1.0)
             if msg is None:
                 continue

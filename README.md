@@ -32,8 +32,17 @@ make check       # ruff + mypy + pytest
 
 ## Status
 
-Phase 0 (scaffold) complete: docker-compose stack, Alembic schema, generator/consumer
-entrypoints, smoke test, and CI (ruff, mypy, pytest, Docker build). Phases 1-8 per `SPEC.md`.
+- **Phase 0 (scaffold)** — docker-compose stack, Alembic schema, entrypoints, smoke test, CI.
+- **Phase 1 (seeded generator + ground truth)** — deterministic logical events written to
+  `ground_truth.jsonl`; wire stream layers on duplicates / lateness / reordering. Ground-truth
+  output is byte-identical across runs and independent of `--duplicate-rate`.
+
+Phases 2-8 remain (see `SPEC.md`). Generate a workload:
+
+```bash
+uv run python -m tidal.generator --events 10000 --duplicate-rate 0.3 \
+    --late-rate 0.1 --reorder-window 32 --seed 42
+```
 
 ## Ports
 
