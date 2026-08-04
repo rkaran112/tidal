@@ -39,7 +39,7 @@ jobs:
       - name: Ruff
         run: uv run ruff check .
       - name: Mypy
-        run: uv run mypy tidal
+        run: uv run mypy tidal bench chaos
       - name: Migrate
         run: uv run alembic upgrade head
       - name: Pytest
