@@ -21,6 +21,16 @@ migrate: ## apply Alembic migrations against the running db
 smoke: ## Phase 0 done-check: produce and consume one message end to end
 	$(UV) run python -m tidal.smoke
 
+SESSIONS ?= 200
+chaos: ## Phase 6: fault harness — SESSIONS sessions of kill/pause/replay, then verify
+	$(UV) run python chaos/runner.py --sessions $(SESSIONS)
+
+negative-control: ## Phase 6: show the broken (offsets-out-of-txn) sink double-counts
+	$(UV) run python chaos/runner.py --negative-control
+
+bench: ## Phase 7: throughput + end-to-end lag, sweeping batch size and consumer count
+	$(UV) run python bench/run_bench.py
+
 test:
 	$(UV) run pytest
 

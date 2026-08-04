@@ -8,4 +8,5 @@ __pycache__/
 *.duckdb
 ground_truth.jsonl
 bench/results/
+chaos/_work/
 uv.lock
