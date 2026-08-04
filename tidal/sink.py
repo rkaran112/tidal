@@ -36,7 +36,6 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 
 import psycopg
 
@@ -162,23 +161,32 @@ def _closed_keys(cur: psycopg.Cursor, days: set[date]) -> set[tuple[date, str]]:
 
 
 def _apply_on_time(cur: psycopg.Cursor, events: list[SinkEvent]) -> None:
-    """Aggregate on-time events by (day, entity) and nudge daily_agg by the delta."""
-    agg: dict[tuple[date, str], tuple[Decimal, int]] = defaultdict(lambda: (Decimal(0), 0))
+    """Aggregate on-time events and nudge daily_agg by the delta — one statement.
+
+    The whole batch's deltas are grouped by (day, entity) inside a single
+    ``INSERT … SELECT … GROUP BY … ON CONFLICT`` rather than a round trip per
+    bucket. That collapses the dominant cost in the hot path (see bench/): with
+    N entities × D days a large batch previously issued up to N·D upserts.
+    """
+    if not events:
+        return
+    placeholders = ",".join(["(%s,%s,%s)"] * len(events))
+    flat: list[object] = []
     for e in events:
-        s, c = agg[(e.day, e.entity_id)]
-        agg[(e.day, e.entity_id)] = (s + e.measure, c + 1)
-    for (day, entity), (sum_measure, count) in agg.items():
-        cur.execute(
-            """
-            INSERT INTO daily_agg (day, entity_id, sum_measure, event_count, revision)
-            VALUES (%s, %s, %s, %s, 0)
-            ON CONFLICT (day, entity_id) DO UPDATE SET
-              sum_measure = daily_agg.sum_measure + EXCLUDED.sum_measure,
-              event_count = daily_agg.event_count + EXCLUDED.event_count,
-              updated_at = now()
-            """,
-            (day, entity, sum_measure, count),
-        )
+        flat.extend([e.day, e.entity_id, e.measure])
+    cur.execute(
+        f"""
+        INSERT INTO daily_agg (day, entity_id, sum_measure, event_count, revision)
+        SELECT day, entity_id, sum(m::numeric), count(*), 0
+        FROM (VALUES {placeholders}) AS v(day, entity_id, m)
+        GROUP BY day, entity_id
+        ON CONFLICT (day, entity_id) DO UPDATE SET
+          sum_measure = daily_agg.sum_measure + EXCLUDED.sum_measure,
+          event_count = daily_agg.event_count + EXCLUDED.event_count,
+          updated_at = now()
+        """,
+        flat,
+    )
 
 
 def _apply_late(

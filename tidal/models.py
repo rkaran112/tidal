@@ -23,6 +23,7 @@ class SinkEvent:
     entity_id: str
     event_time: datetime
     measure: Decimal
+    produced_at: float | None = None  # wall-clock at produce time; only the benchmark sets it
 
     @property
     def day(self) -> datetime.date:  # type: ignore[valid-type]
@@ -45,4 +46,5 @@ def parse_message(topic: str, msg: Message) -> SinkEvent:
         entity_id=body["entity_id"],
         event_time=datetime.fromisoformat(body["event_time"]),
         measure=Decimal(body["measure"]),
+        produced_at=body.get("produced_at"),
     )
