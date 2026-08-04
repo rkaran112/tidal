@@ -44,14 +44,18 @@ Each session produces an aggressively duplicated (0.4), reordered (window 64), a
 - **offset-rewind replay** of an already-consumed range.
 
 Then it heals, drains to the end of the log, and asserts all six invariants from
-`SPEC.md` §6 — exactly, using `Decimal`. Sample run:
+`SPEC.md` §6 — exactly, using `Decimal`. Latest run (`--sessions 25 --seed 5000`):
 
 ```
-5/5 sessions green
-  faults exercised: concurrent, pause_broker, kill, replay, pause_db
+session 24/25 seed=5023 faults=pause_broker,concurrent,replay,pause_db,kill: ok
+session 25/25 seed=5024 faults=concurrent,kill,replay,pause_db,pause_broker: ok
+
+25/25 sessions green
 ```
 
-Full gate: `make chaos SESSIONS=200`.
+Every session drew a random 2–5 of the five fault types; many, like the two above,
+stacked all five in one run. Not one violated an invariant. Full gate:
+`make chaos SESSIONS=200`.
 
 ---
 
