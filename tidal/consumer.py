@@ -1,44 +1,127 @@
-"""Sink consumer — Phase 0 stub.
+"""The sink consumer loop.
 
-The real batch loop (transactional offsets, dedupe upsert, watermark update,
-compensating merge) is built in Phases 2-5. Phase 0 provides a runnable
-entrypoint and a minimal poll so the compose service starts cleanly.
+Manual partition assignment with ``enable.auto.commit=false``: at startup we read
+the offsets from ``consumer_offsets`` (the sink, never Kafka) and ``seek`` there,
+then hand each poll batch to :func:`tidal.sink.apply_batch`, which advances data
+and offset atomically. Kafka's own committed offsets are ignored entirely.
 """
 
 from __future__ import annotations
 
-from confluent_kafka import KafkaError, Message
+import argparse
+from collections.abc import Callable
 
-from tidal.config import get_settings
+from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, TopicPartition
+
+from tidal.config import Settings, get_settings
+from tidal.db import connect
 from tidal.kafka import ensure_topic, make_consumer
+from tidal.models import SinkEvent, parse_message
+from tidal.sink import BatchResult, apply_batch, read_offsets
+
+BatchCallback = Callable[[BatchResult, list[SinkEvent]], None]
 
 
-def poll_once(timeout: float = 5.0) -> Message | None:
-    """Subscribe, poll for a single message, return it (or None). Used by the smoke test."""
-    settings = get_settings()
+def _assign_from_sink(consumer: Consumer, settings: Settings, group: str) -> dict[int, int]:
+    """Seek every partition to the offset stored in the sink (+1 = next to read).
+
+    Returns the next-offset map so the loop can detect when it has caught up to
+    the log end without trusting Kafka's client-side position bookkeeping.
+    """
+    with connect(autocommit=True) as conn:
+        stored = read_offsets(conn, group, settings.topic)
+    parts: list[TopicPartition] = []
+    next_offset: dict[int, int] = {}
+    for p in range(settings.partitions):
+        last = stored.get(p)
+        start = (last + 1) if last is not None else OFFSET_BEGINNING
+        parts.append(TopicPartition(settings.topic, p, start))
+        next_offset[p] = (last + 1) if last is not None else 0
+    consumer.assign(parts)
+    return next_offset
+
+
+def _caught_up(consumer: Consumer, settings: Settings, next_offset: dict[int, int]) -> bool:
+    for p in range(settings.partitions):
+        _, high = consumer.get_watermark_offsets(
+            TopicPartition(settings.topic, p), timeout=5, cached=False
+        )
+        if next_offset.get(p, 0) < high:
+            return False
+    return True
+
+
+def run(
+    settings: Settings | None = None,
+    *,
+    group: str | None = None,
+    max_messages: int | None = None,
+    drain: bool = False,
+    broken: bool = False,
+    idle_polls: int = 5,
+    on_batch: BatchCallback | None = None,
+) -> int:
+    """Consume and sink until ``max_messages`` reached, drained, or interrupted."""
+    settings = settings or get_settings()
+    group = group or settings.consumer_group
     ensure_topic(settings)
-    consumer = make_consumer(settings)
-    consumer.subscribe([settings.topic])
+
+    consumer = make_consumer(settings, group=group)
+    next_offset = _assign_from_sink(consumer, settings, group)
+
+    conn = connect(autocommit=True)
+    processed = 0
+    empty_streak = 0
     try:
-        msg = consumer.poll(timeout)
-        if msg is None:
-            return None
-        err = msg.error()
-        if err is not None:
-            if err.code() == KafkaError._PARTITION_EOF:
-                return None
-            raise RuntimeError(f"consumer error: {err}")
-        return msg
+        while True:
+            if max_messages is not None and processed >= max_messages:
+                break
+            msgs = consumer.consume(
+                num_messages=settings.batch_size, timeout=settings.poll_timeout_s
+            )
+            batch: list[SinkEvent] = []
+            for m in msgs:
+                err = m.error()
+                if err is not None:
+                    if err.code() == KafkaError._PARTITION_EOF:
+                        continue
+                    raise RuntimeError(f"consumer error: {err}")
+                batch.append(parse_message(settings.topic, m))
+
+            if not batch:
+                empty_streak += 1
+                if drain and (
+                    _caught_up(consumer, settings, next_offset) or empty_streak >= idle_polls
+                ):
+                    break
+                continue
+
+            empty_streak = 0
+            result = apply_batch(conn, batch, group=group, settings=settings, broken=broken)
+            for e in batch:
+                next_offset[e.partition] = max(next_offset.get(e.partition, 0), e.offset + 1)
+            processed += len(batch)
+            if on_batch is not None:
+                on_batch(result, batch)
     finally:
+        conn.close()
         consumer.close()
+    return processed
 
 
-def main() -> None:
-    msg = poll_once()
-    if msg is None:
-        print("consumer: no message")
-    else:
-        print(f"consumer: got message at offset {msg.offset()}: {msg.value()!r}")
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="tidal sink consumer")
+    p.add_argument("--group", default=None)
+    p.add_argument("--max-messages", type=int, default=None)
+    p.add_argument("--drain", action="store_true", help="exit once caught up to the log end")
+    p.add_argument(
+        "--broken", action="store_true", help="negative control: offsets outside the txn"
+    )
+    a = p.parse_args(argv)
+    total = run(
+        group=a.group, max_messages=a.max_messages, drain=a.drain, broken=a.broken
+    )
+    print(f"consumer: processed {total} messages")
 
 
 if __name__ == "__main__":
