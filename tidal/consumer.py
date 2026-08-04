@@ -9,10 +9,12 @@ and offset atomically. Kafka's own committed offsets are ignored entirely.
 from __future__ import annotations
 
 import argparse
+import time
 from collections.abc import Callable
 
 from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, TopicPartition
 
+from tidal import metrics
 from tidal.config import Settings, get_settings
 from tidal.db import connect
 from tidal.kafka import ensure_topic, make_consumer
@@ -60,11 +62,14 @@ def run(
     broken: bool = False,
     idle_polls: int = 5,
     on_batch: BatchCallback | None = None,
+    metrics_port: int | None = None,
 ) -> int:
     """Consume and sink until ``max_messages`` reached, drained, or interrupted."""
     settings = settings or get_settings()
     group = group or settings.consumer_group
     ensure_topic(settings)
+    if metrics_port is not None:
+        metrics.start_server(metrics_port)
 
     consumer = make_consumer(settings, group=group)
     next_offset = _assign_from_sink(consumer, settings, group)
@@ -72,6 +77,7 @@ def run(
     conn = connect(autocommit=True)
     processed = 0
     empty_streak = 0
+    batch_no = 0
     try:
         while True:
             if max_messages is not None and processed >= max_messages:
@@ -97,16 +103,35 @@ def run(
                 continue
 
             empty_streak = 0
+            t0 = time.perf_counter()
             result = apply_batch(conn, batch, group=group, settings=settings, broken=broken)
             for e in batch:
                 next_offset[e.partition] = max(next_offset.get(e.partition, 0), e.offset + 1)
             processed += len(batch)
+            batch_no += 1
+            if metrics_port is not None:
+                metrics.record_batch(result, time.perf_counter() - t0)
+                if batch_no % 10 == 0:
+                    metrics.refresh_gauges(
+                        conn, settings.topic, _lag(consumer, settings, next_offset)
+                    )
             if on_batch is not None:
                 on_batch(result, batch)
     finally:
         conn.close()
         consumer.close()
     return processed
+
+
+def _lag(consumer: Consumer, settings: Settings, next_offset: dict[int, int]) -> dict[int, int]:
+    """Per-partition events still behind the log end."""
+    out: dict[int, int] = {}
+    for p in range(settings.partitions):
+        _, high = consumer.get_watermark_offsets(
+            TopicPartition(settings.topic, p), timeout=5, cached=True
+        )
+        out[p] = high - next_offset.get(p, 0)
+    return out
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -117,9 +142,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument(
         "--broken", action="store_true", help="negative control: offsets outside the txn"
     )
+    p.add_argument("--metrics-port", type=int, default=None, help="expose Prometheus metrics here")
     a = p.parse_args(argv)
     total = run(
-        group=a.group, max_messages=a.max_messages, drain=a.drain, broken=a.broken
+        group=a.group,
+        max_messages=a.max_messages,
+        drain=a.drain,
+        broken=a.broken,
+        metrics_port=a.metrics_port,
     )
     print(f"consumer: processed {total} messages")
 

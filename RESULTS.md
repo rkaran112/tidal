@@ -97,3 +97,51 @@ Single biggest lever found while building this: collapsing the per-`(day,entity)
 upsert into one `INSERT … SELECT … GROUP BY … ON CONFLICT` per batch. Before that, a large
 batch issued up to N·D upserts and throughput was ~2–3× lower; the hot path is round-trip
 bound against Docker Desktop's DB networking, so cutting statements per batch matters most.
+
+---
+
+## Observability (`make observe`, Grafana dashboard in `observability/`)
+
+The consumer exposes Prometheus metrics (`--metrics-port 8001`): per-partition consumer lag,
+**watermark skew**, amendment/quarantine counters, and a batch-duration histogram. A Grafana
+dashboard (`observability/grafana/.../tidal.json`) charts them; bring the stack up with
+`docker compose --profile obs up -d prometheus grafana` and run the consumer with a metrics
+port.
+
+Because this repo was built headless, `bench/observe.py` drives the *real* sink and the
+*real* instrumentation through the canonical watermark incident and renders the same two
+panels the dashboard shows to `observability/observability.svg`:
+
+![watermark skew and amendment rate](observability/observability.svg)
+
+```
+watermark skew (h):       .:-+*#@           peak=42.0
+amendments (cum)  :              .:-=+*#%@  final=9
+```
+
+The story the two series tell together is the point of the whole watermark design:
+
+1. partition 3 stalls → **skew climbs to 42 h** and, because the global watermark is the
+   `min` across partitions, window-closing *freezes* — zero amendments, because nothing is
+   closing;
+2. partition 3 crosses `IDLE_TIMEOUT` and drops out of the `min` → the watermark jumps
+   forward, days close, and the late events waiting behind the freeze land as a **burst of
+   amendments** (skew falls back at the same time).
+
+That is exactly the incident an interviewer asks about, visible in two lines.
+
+## Analytical mart (`make mart`)
+
+DuckDB attaches to Postgres read-only (its `postgres` extension) and exposes rollup views —
+no data copied. Postgres keeps the transactional truth; DuckDB serves analytics, the same
+split as `cacheopt`. Sample:
+
+```
+daily totals (via DuckDB -> Postgres):
+           day        measure     events  entities  amendments
+    2020-01-01 58625.799999999996       1191        12          37
+    2020-01-02       59591.31           1191        12          38
+    2020-01-03 60351.969999999994       1200        12          22
+...
+amendments=104  quarantined=0
+```

@@ -1,0 +1,12 @@
+# Scrapes the tidal consumer's /metrics endpoint. Run the consumer with
+# --metrics-port 8001 (the compose `consumer` service already does).
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: tidal-consumer
+    static_configs:
+      # host.docker.internal reaches a consumer running on the host; if the
+      # consumer runs as the compose `consumer` service, use consumer:8001.
+      - targets: ["host.docker.internal:8001", "consumer:8001"]

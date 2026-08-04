@@ -31,6 +31,12 @@ negative-control: ## Phase 6: show the broken (offsets-out-of-txn) sink double-c
 bench: ## Phase 7: throughput + end-to-end lag, sweeping batch size and consumer count
 	$(UV) run python bench/run_bench.py
 
+mart: ## Phase 8: analytical rollups via DuckDB attached to Postgres
+	$(UV) run python -m tidal.mart
+
+observe: ## Phase 8: render watermark-skew + amendment-rate panels to observability/
+	$(UV) run python bench/observe.py
+
 test:
 	$(UV) run pytest
 

@@ -65,5 +65,29 @@ services:
       TIDAL_DATABASE_URL: postgresql://tidal:tidal@db:5432/tidal
     command: ["python", "-m", "tidal.consumer"]
 
+  # Observability stack (Phase 8). `docker compose --profile obs up -d prometheus grafana`.
+  # Run the consumer with --metrics-port 8001 so Prometheus can scrape it.
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: ["obs"]
+    ports:
+      - "9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    profiles: ["obs"]
+    ports:
+      - "3000:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: tidal
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+
 volumes:
   tidal-pgdata:

@@ -1,0 +1,60 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 0,
+  "title": "tidal — streaming sink",
+  "uid": "tidal-sink",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": { "from": "now-15m", "to": "now" },
+  "refresh": "5s",
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "Watermark skew (s)  — fastest minus slowest partition",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "expr": "tidal_watermark_skew_seconds", "legendFormat": "skew" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Amendment rate (per s)  — late corrections after close",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "rate(tidal_amendments_total[1m])", "legendFormat": "amendments/s" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Consumer lag (events) per partition",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "tidal_consumer_lag_events", "legendFormat": "p{{partition}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Batch duration p50/p95 (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.5, rate(tidal_batch_duration_seconds_bucket[1m]))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, rate(tidal_batch_duration_seconds_bucket[1m]))", "legendFormat": "p95" }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Quarantined rows",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 16 },
+      "targets": [ { "expr": "tidal_quarantine_rows" } ]
+    },
+    {
+      "type": "stat",
+      "title": "Events inserted (total)",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 16 },
+      "targets": [ { "expr": "tidal_events_inserted_total" } ]
+    }
+  ]
+}

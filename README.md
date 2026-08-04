@@ -32,16 +32,28 @@ make check       # ruff + mypy + pytest
 
 ## Status
 
-- **Phase 0 (scaffold)** — docker-compose stack, Alembic schema, entrypoints, smoke test, CI.
-- **Phase 1 (seeded generator + ground truth)** — deterministic logical events written to
-  `ground_truth.jsonl`; wire stream layers on duplicates / lateness / reordering. Ground-truth
-  output is byte-identical across runs and independent of `--duplicate-rate`.
+All eight phases from `SPEC.md` are built and verified — measured numbers in
+[`RESULTS.md`](./RESULTS.md).
 
-Phases 2-8 remain (see `SPEC.md`). Generate a workload:
+- **Phase 0-1** — scaffold, CI, and the seeded generator with a deterministic `ground_truth.jsonl`.
+- **Phase 2** — consumer with manual assignment + offsets stored in the sink; one transaction
+  covers dedupe-insert (replay + logical-duplicate), aggregates, and the offset write.
+- **Phase 3** — per-partition watermarks; global = `min` over non-idle; idle-partition handling.
+- **Phase 4-5** — `+= delta` daily aggregates, window closing, late-arrival compensating merge
+  with an `amendments` audit trail, and `quarantine` beyond the amendment window.
+- **Phase 6** — chaos fault harness (`make chaos`) + the deterministic negative control.
+- **Phase 7** — throughput / end-to-end lag benchmark (`make bench`).
+- **Phase 8** — DuckDB analytical mart (`make mart`) and Prometheus + Grafana observability
+  (`make observe`).
 
 ```bash
+make up && make migrate            # infra + schema
 uv run python -m tidal.generator --events 10000 --duplicate-rate 0.3 \
-    --late-rate 0.1 --reorder-window 32 --seed 42
+    --late-rate 0.1 --reorder-window 32 --seed 42   # produce a workload + ground truth
+uv run python -m tidal.consumer --drain            # sink it exactly-once
+make bench          # throughput + lag table
+make chaos          # fault harness (SESSIONS=200 for the full gate)
+make negative-control
 ```
 
 ## Ports
