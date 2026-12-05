@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tidal — exactly-once streaming ingestion</title>
+<meta name="description" content="Kafka-compatible source to a transactional Postgres sink with exactly-once semantics, event-time watermarks and compensating merges for late data. Built from first principles in Python.">
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #16181d; --muted: #5d6370; --line: #e3e3df;
+    --accent: #0b6bcb; --accent-soft: #e6f0fb; --good: #1a7f4b; --good-soft: #e3f4ea;
+    --bad: #c0392b; --bad-soft: #fbe9e7; --warn: #a76a00; --warn-soft: #fdf2dc;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111317; --panel: #191c22; --ink: #e8e9ec; --muted: #9aa1ad; --line: #2a2e36;
+      --accent: #5aa7f0; --accent-soft: #16273a; --good: #4cc38a; --good-soft: #14291f;
+      --bad: #f07167; --bad-soft: #341a18; --warn: #e0a83a; --warn-soft: #2f2412;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--sans); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre, .mono { font-family: var(--mono); font-size: .88em; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+  header.top { border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+  header.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 56px; gap: 16px; }
+  .brand { font-weight: 700; letter-spacing: -.01em; font-size: 18px; }
+  .brand span { color: var(--accent); }
+  nav a { color: var(--muted); margin-left: 18px; font-size: 14px; }
+  @media (max-width: 720px) { nav a:not(.gh) { display: none; } }
+
+  .hero { padding: 64px 0 40px; }
+  .hero h1 { font-size: clamp(30px, 5vw, 46px); line-height: 1.1; letter-spacing: -.02em; margin: 0 0 16px; max-width: 820px; }
+  .hero p.lede { font-size: 19px; color: var(--muted); max-width: 720px; margin: 0 0 28px; }
+  .btns { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 8px; font-weight: 600; font-size: 15px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+  .btn:hover { text-decoration: none; border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }
+  .tag { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+
+  .status { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; margin-bottom: 56px; }
+  .status-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .status-head h2 { font-size: 15px; margin: 0; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .status-head .meta { font-size: 13px; color: var(--muted); }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  @media (max-width: 760px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .kpi .v { font-size: 26px; font-weight: 700; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+  .kpi .l { font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--muted); }
+  .dot.ok { background: var(--good); } .dot.bad { background: var(--bad); }
+
+  section { padding: 8px 0 56px; }
+  section > h2 { font-size: 28px; letter-spacing: -.015em; margin: 0 0 8px; }
+  section > p.sub { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; }
+  .card h3 { margin: 0 0 8px; font-size: 18px; }
+  .card p { margin: 0 0 10px; color: var(--muted); }
+  .card p:last-child { margin-bottom: 0; }
+
+  /* architecture */
+  .arch { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding-bottom: 4px; }
+  .node { flex: 1 0 150px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; font-size: 14px; }
+  .node b { display: block; font-size: 15px; margin-bottom: 4px; }
+  .node small { color: var(--muted); display: block; line-height: 1.45; }
+  .node.txn { flex-basis: 250px; border-color: var(--accent); background: var(--accent-soft); }
+  .node.txn ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink); font-size: 13px; }
+  .arrow { flex: 0 0 30px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 20px; }
+
+  /* simulator */
+  .sim-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; align-items: center; }
+  .sim-controls .btn { font-size: 14px; padding: 8px 13px; }
+  .btn.danger { border-color: var(--bad); color: var(--bad); }
+  .btn.warn { border-color: var(--warn); color: var(--warn); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .log { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; margin-bottom: 6px; }
+  .cell { aspect-ratio: 1 / 1.25; border-radius: 4px; border: 1px solid var(--line); font-size: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; font-family: var(--mono); background: var(--panel); position: relative; min-width: 0; }
+  .cell .amt { font-size: 11px; font-weight: 700; color: var(--ink); }
+  .cell .off { color: var(--muted); font-size: 9px; }
+  .cell.dup::after { content: "dup"; position: absolute; top: -8px; font-size: 8px; background: var(--warn); color: #fff; border-radius: 3px; padding: 0 3px; }
+  @media (max-width: 760px) { .log { grid-template-columns: repeat(12, 1fr); } .cell .off { display: none; } }
+  .loglabel { font-size: 12px; color: var(--muted); margin-bottom: 18px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+  .sinks { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 820px) { .sinks { grid-template-columns: 1fr; } }
+  .sink { border: 1px solid var(--line); border-radius: 10px; padding: 16px; background: var(--panel); }
+  .sink h4 { margin: 0 0 2px; font-size: 16px; }
+  .sink .desc { font-size: 13px; color: var(--muted); margin-bottom: 12px; min-height: 40px; }
+  .bar { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; margin-bottom: 12px; }
+  @media (max-width: 760px) { .bar { grid-template-columns: repeat(12, 1fr); } }
+  .bar div { height: 22px; border-radius: 3px; background: var(--line); font: 700 10px/22px var(--mono); text-align: center; color: #fff; }
+  .bar .x1 { background: var(--good); } .bar .x2 { background: var(--bad); } .bar .x3 { background: #8e1b10; }
+  .bar .skip { background: var(--warn); }
+  .bar .cursor { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .totals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; font-size: 13px; }
+  .totals div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .totals b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .verdict { margin-top: 10px; font-size: 14px; font-weight: 600; padding: 8px 10px; border-radius: 8px; }
+  .verdict.ok { background: var(--good-soft); color: var(--good); }
+  .verdict.bad { background: var(--bad-soft); color: var(--bad); }
+  .verdict.idle { background: var(--accent-soft); color: var(--accent); }
+  .events { margin-top: 16px; font: 12.5px/1.55 var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; height: 132px; overflow-y: auto; color: var(--muted); }
+  .events .c { color: var(--good); } .events .b { color: var(--bad); } .events .s { color: var(--accent); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+
+  /* watermarks */
+  .wm-row { display: grid; grid-template-columns: 100px 1fr 104px 64px; gap: 12px; align-items: center; margin-bottom: 10px; font-size: 14px; }
+  .wm-row input[type=range] { width: 100%; accent-color: var(--accent); }
+  .wm-row .val { font-family: var(--mono); font-size: 13px; text-align: right; white-space: nowrap; }
+  .wm-row label.idle { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  @media (max-width: 600px) { .wm-row { grid-template-columns: 1fr auto auto; } .wm-row input[type=range] { grid-column: 1 / -1; grid-row: 2; } }
+  .wm-row.is-idle { opacity: .5; }
+  .wm-row.is-min .name { color: var(--accent); font-weight: 700; }
+  .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin-top: 18px; }
+  .day { border: 1px solid var(--line); border-radius: 8px; padding: 10px 8px; text-align: center; font-size: 13px; }
+  .day b { display: block; font-size: 14px; }
+  .day.closed { background: var(--good-soft); border-color: var(--good); color: var(--good); }
+  .day.open { color: var(--muted); }
+  .wm-global { margin-top: 14px; font-size: 15px; }
+  .wm-global b { font-family: var(--mono); color: var(--accent); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  tr.peak td { font-weight: 700; color: var(--accent); }
+  pre.out { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; margin: 0; font-size: 12.5px; line-height: 1.55; max-height: 360px; }
+  details { margin-top: 12px; }
+  details summary { cursor: pointer; color: var(--accent); font-size: 14px; }
+  .chaos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+  .chaos-grid div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; background: var(--panel); }
+  .chaos-grid div.ok { border-left: 3px solid var(--good); }
+  .chaos-grid div.bad { border-left: 3px solid var(--bad); }
+  .chaos-grid b { font-family: var(--mono); font-size: 12px; }
+  .figure { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .figure img { width: 100%; display: block; }
+  .src { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  footer { border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand">tidal<span>~</span></div>
+    <nav>
+      <a href="#demo">Demo</a>
+      <a href="#watermarks">Watermarks</a>
+      <a href="#results">Results</a>
+      <a class="gh repo-link" href="https://github.com/rkaran112/tidal">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div class="hero">
+    <h1>Exactly-once streaming ingestion, built from first principles.</h1>
+    <p class="lede">A Kafka-compatible source (Redpanda) feeds Python consumers that land events in a
+      transactional Postgres sink. Kill the consumer mid-batch, replay the log, deliver duplicates
+      out of order: every event is still counted exactly once. Late data corrects yesterday's
+      totals with an O(1) compensating merge. No Flink, no Spark.</p>
+    <div class="btns">
+      <a class="btn primary" href="#demo">Try the crash demo</a>
+      <a class="btn repo-link" href="https://github.com/rkaran112/tidal">View source on GitHub</a>
+      <a class="btn" id="run-link" href="#results" hidden>Latest verification run ↗</a>
+    </div>
+    <div class="tags">
+      <span class="tag">Python 3.11</span><span class="tag">Redpanda / Kafka protocol</span>
+      <span class="tag">PostgreSQL 16</span><span class="tag">DuckDB</span>
+      <span class="tag">Prometheus + Grafana</span><span class="tag">Alembic</span>
+      <span class="tag">mypy --strict</span><span class="tag">Docker</span><span class="tag">GitHub Actions</span>
+    </div>
+  </div>
+
+  <div class="status" id="status">
+    <div class="status-head">
+      <h2><span class="dot" id="status-dot"></span><span id="status-title">Verification</span></h2>
+      <div class="meta" id="status-meta">Reference numbers from RESULTS.md</div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><div class="v" id="k-tests">16</div><div class="l">tests passing</div></div>
+      <div class="kpi"><div class="v" id="k-chaos">25/25</div><div class="l">chaos sessions green</div></div>
+      <div class="kpi"><div class="v" id="k-neg">exact</div><div class="l">sum after full replay</div></div>
+      <div class="kpi"><div class="v" id="k-eps">6,429</div><div class="l" id="k-eps-l">events/sec peak</div></div>
+    </div>
+  </div>
+
+  <section id="ideas">
+    <h2>The two ideas</h2>
+    <p class="sub">The delivery semantics are the project, so they're implemented by hand instead of imported from a framework.</p>
+    <div class="grid2">
+      <div class="card">
+        <h3>1. Offsets live in the sink, not in Kafka</h3>
+        <p>The data and the consumer's position advance in <b>one Postgres transaction</b>. A consumer that dies
+          mid-batch rolls back both, then replays from the last committed offset, so nothing is lost and nothing counts twice.</p>
+        <p>This avoids the dual-write problem: there's no way to atomically commit to two systems, so tidal commits to one.</p>
+      </div>
+      <div class="card">
+        <h3>2. Watermarks decide when a day is done</h3>
+        <p><code>global = min(partition watermarks)</code>, with idle-partition detection so one silent partition can't freeze every window.</p>
+        <p>Late events don't trigger a rebuild. They apply an O(1) compensating merge (<code>+= delta</code>) to the closed day, and each one is recorded in an <code>amendments</code> audit table.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="architecture">
+    <h2>Architecture</h2>
+    <p class="sub">One transaction per batch is where exactly-once comes from.</p>
+    <div class="arch">
+      <div class="node"><b>Generator</b><small>Seeded workload with duplicates, reordering and late events. Writes <code>ground_truth.jsonl</code>.</small></div>
+      <div class="arrow">→</div>
+      <div class="node"><b>Redpanda</b><small>Kafka protocol, 4 partitions. Consumers use manual assignment, with no group coordinator.</small></div>
+      <div class="arrow">→</div>
+      <div class="node"><b>Python consumers</b><small>Batch, track per-partition event-time watermarks, close windows.</small></div>
+      <div class="arrow">→</div>
+      <div class="node txn"><b>Postgres: one transaction</b>
+        <ul>
+          <li>dedupe-insert on <code>(topic, partition, offset)</code> + <code>event_id</code></li>
+          <li><code>daily_agg += delta</code> (single upsert)</li>
+          <li>late → <code>amendments</code> / <code>quarantine</code></li>
+          <li><code>consumer_offsets</code> advance</li>
+        </ul>
+      </div>
+      <div class="arrow">→</div>
+      <div class="node"><b>DuckDB mart · Prometheus</b><small>Analytics attach read-only. Metrics: lag, watermark skew, amendment rate.</small></div>
+    </div>
+  </section>
+
+  <section id="demo">
+    <h2>Try it: crash the consumer</h2>
+    <p class="sub">Both consumers below read the same log. The <b>correct</b> one writes data and offset in one transaction and
+      dedupes by event id. The <b>broken</b> one does the common thing: applies each event, then commits the offset afterwards.
+      Crash them mid-batch or rewind their offsets and compare each total with the ground truth.
+      (This is a browser simulation of the logic; the real version runs against Redpanda + Postgres in CI, see Results.)</p>
+
+    <div class="sim-controls">
+      <button class="btn primary" id="b-step">Process next batch</button>
+      <button class="btn danger" id="b-crash">💥 Crash mid-batch</button>
+      <button class="btn warn" id="b-replay">⏪ Lose offset commit (replay from 0)</button>
+      <button class="btn" id="b-auto">▶ Auto-run</button>
+      <button class="btn" id="b-reset">Reset</button>
+    </div>
+
+    <div class="log" id="log"></div>
+    <div class="loglabel"><span>Partition log: 24 offsets, batch size 4. <b style="color:var(--warn)">dup</b> = producer retry re-sent an event with the same id.</span><span id="gt"></span></div>
+
+    <div class="sinks">
+      <div class="sink" id="sink-c">
+        <h4 style="color:var(--good)">✓ Correct sink (tidal)</h4>
+        <div class="desc">BEGIN → dedupe-insert events → aggregate += delta → write offset → COMMIT. A crash rolls back the whole batch.</div>
+        <div class="bar" id="bar-c"></div>
+        <div class="totals"><div>offset<b id="off-c">0</b></div><div>sink total<b id="tot-c">0</b></div><div>applied<b id="n-c">0</b></div></div>
+        <div class="verdict idle" id="v-c">Waiting to start</div>
+      </div>
+      <div class="sink" id="sink-b">
+        <h4 style="color:var(--bad)">✗ Broken sink (offset outside txn)</h4>
+        <div class="desc">For each event: aggregate += amount (auto-commit). After the batch: commit offset. No dedupe.</div>
+        <div class="bar" id="bar-b"></div>
+        <div class="totals"><div>offset<b id="off-b">0</b></div><div>sink total<b id="tot-b">0</b></div><div>applied<b id="n-b">0</b></div></div>
+        <div class="verdict idle" id="v-b">Waiting to start</div>
+      </div>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--good)"></i>counted once</span>
+      <span><i style="background:var(--bad)"></i>counted twice</span>
+      <span><i style="background:#8e1b10"></i>3+ times</span>
+      <span><i style="background:var(--warn)"></i>duplicate skipped</span>
+      <span><i style="outline:2px solid var(--accent);background:transparent"></i>next offset</span>
+    </div>
+    <div class="events" id="events"></div>
+  </section>
+
+  <section id="watermarks">
+    <h2>Watermarks: when is a day final?</h2>
+    <p class="sub">Each partition tracks the max event time it has seen. A day closes once the global watermark (the
+      <b>minimum</b> across partitions) passes the end of the day plus allowed lateness (6 h here). Drag a partition back to see one slow
+      partition hold every window open. Then mark it idle: it drops out of the min and the windows close.</p>
+    <div class="card">
+      <div id="wm-rows"></div>
+      <div class="wm-global">Global watermark = min over non-idle partitions = <b id="wm-g">–</b></div>
+      <div class="days" id="days"></div>
+      <p class="src" style="margin-top:12px">Events that arrive for a closed day apply a compensating <code>+= delta</code> merge with an amendment
+        record. Events later than the amendment window are quarantined instead.</p>
+    </div>
+  </section>
+
+  <section id="results">
+    <h2>Results from the real pipeline</h2>
+    <p class="sub" id="results-sub">Measured by code in the repo (<code>chaos/</code>, <code>bench/</code>).
+      On every push, GitHub Actions starts Redpanda + Postgres, runs the test suite, the negative control, the chaos
+      harness and a benchmark sweep, and republishes this page with the output.</p>
+
+    <div class="grid2" style="margin-bottom:18px">
+      <div class="card">
+        <h3>Negative control</h3>
+        <p>The same workload is drained, all stored offsets are rewound to the start, and it is drained again, once through each sink.</p>
+        <pre class="out" id="neg-out">correct  consumer after replay: sum=250605.48  expected=250605.48  -> exact [PASS]
+broken   consumer after replay: sum=1278686.18 expected=403636.19  -> double-counted</pre>
+      </div>
+      <div class="card">
+        <h3>Chaos harness</h3>
+        <p>Each session injects a random 2–5 of: SIGKILL mid-batch, <code>docker pause</code> on Postgres, the same on Redpanda,
+          concurrent consumers on the same partitions, and an offset-rewind replay. After healing, it asserts six invariants against
+          ground truth, exactly (<code>Decimal</code>).</p>
+        <p id="chaos-summary"><b>25/25 sessions green</b> (seed 5000).</p>
+      </div>
+    </div>
+
+    <div id="chaos-live" hidden>
+      <div class="chaos-grid" id="chaos-grid"></div>
+      <div class="src" id="chaos-src"></div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <h3>Throughput &amp; end-to-end lag</h3>
+      <p id="bench-desc">40,000 events on a 4-CPU Windows/WSL2 laptop (reference run from RESULTS.md). Throughput peaks at batch ≈ 500. Past that, larger transactions and row-lock contention on <code>daily_agg</code> reduce it.</p>
+      <table>
+        <thead><tr><th>batch</th><th>consumers</th><th>events/sec</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead>
+        <tbody id="bench-body"></tbody>
+      </table>
+      <div class="src" id="bench-src">Source: RESULTS.md</div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <h3>Observability: watermark skew vs amendment rate</h3>
+      <p>Partition 3 stalls, so skew climbs to 42 h and window closing freezes (zero amendments). When partition 3 crosses the idle timeout
+        it drops out of the min, the watermark jumps forward, days close, and the late events that were held back land as a burst of amendments.</p>
+      <div class="figure"><img src="observability.svg" alt="Chart of watermark skew and cumulative amendments over time" loading="lazy"></div>
+    </div>
+
+    <details id="raw-wrap" hidden>
+      <summary>Raw output from the latest CI run</summary>
+      <div id="raw"></div>
+    </details>
+  </section>
+
+  <section id="run">
+    <h2>Run it yourself</h2>
+    <p class="sub">Requires Docker and <a href="https://github.com/astral-sh/uv">uv</a>.</p>
+    <pre class="out">git clone https://github.com/rkaran112/tidal && cd tidal
+make up && make migrate     # Redpanda + Postgres, schema
+make check                  # ruff + mypy --strict + pytest
+make negative-control       # correct vs broken sink under replay
+make chaos SESSIONS=200     # fault harness
+make bench                  # throughput + lag sweep</pre>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">tidal · <a class="repo-link" href="https://github.com/rkaran112/tidal">source</a> ·
+    <a class="repo-link" data-path="/blob/master/SPEC.md" href="https://github.com/rkaran112/tidal/blob/master/SPEC.md">design spec</a> ·
+    <a class="repo-link" data-path="/blob/master/RESULTS.md" href="https://github.com/rkaran112/tidal/blob/master/RESULTS.md">full results</a>
+    <span id="foot-meta"></span></div>
+</footer>
+
+<script>
+/* ---------------- exactly-once simulator ---------------- */
+(() => {
+  const N = 24, BATCH = 4;
+  // Seeded workload: amounts, with producer-retry duplicates (same event id re-sent at a later offset).
+  const amounts = [12, 7, 30, 5, 18, 9, 25, 14, 6, 21, 11, 16, 8, 27, 13, 19, 10, 24, 15, 4, 22, 17, 9, 20];
+  const dupOf = { 6: 2, 13: 10, 19: 17 }; // offset -> earlier offset whose event it duplicates
+  const log = amounts.map((a, i) => {
+    const src = dupOf[i];
+    return src === undefined ? { id: 'e' + i, amt: a, dup: false } : { id: 'e' + src, amt: amounts[src], dup: true };
+  });
+  log.forEach((e, i) => { if (e.dup) amounts[i] = e.amt; });
+  const truth = log.filter(e => !e.dup).reduce((s, e) => s + e.amt, 0);
+
+  const $ = id => document.getElementById(id);
+  const logEl = $('log');
+  log.forEach((e, i) => {
+    const d = document.createElement('div');
+    d.className = 'cell' + (e.dup ? ' dup' : '');
+    d.title = `offset ${i} · ${e.id} · amount ${e.amt}`;
+    d.innerHTML = `<span class="amt">${e.amt}</span><span class="off">@${i}</span>`;
+    logEl.appendChild(d);
+  });
+  $('gt').innerHTML = `Ground truth (unique events): <b>${truth}</b>`;
+
+  let C, B, auto = null;
+  const reset = () => {
+    C = { offset: 0, total: 0, seen: new Set(), counts: Array(N).fill(0), skipped: Array(N).fill(false) };
+    B = { offset: 0, total: 0, counts: Array(N).fill(0) };
+    $('events').innerHTML = '';
+    say('s', 'Reset. Both consumers start at offset 0.');
+    render();
+  };
+  const say = (cls, msg) => {
+    const el = $('events');
+    const line = document.createElement('div');
+    line.className = cls; line.textContent = msg;
+    el.appendChild(line); el.scrollTop = el.scrollHeight;
+  };
+
+  // Correct: whole batch in one transaction; crash => rollback (nothing applied, offset unchanged).
+  function stepCorrect(crashAt) {
+    const start = C.offset, end = Math.min(start + BATCH, N);
+    if (start >= N) return;
+    if (crashAt !== null) {
+      say('c', `correct: crashed at offset ${start + crashAt} → ROLLBACK. Sink and offset unchanged (still ${start}).`);
+      return;
+    }
+    let added = 0, skipped = 0;
+    for (let i = start; i < end; i++) {
+      const e = log[i];
+      if (C.seen.has(e.id)) { C.skipped[i] = true; skipped++; continue; }
+      C.seen.add(e.id); C.total += e.amt; C.counts[i]++; added += e.amt;
+    }
+    C.offset = end;
+    say('c', `correct: COMMIT offsets ${start}–${end - 1}: +${added}` + (skipped ? `, ${skipped} duplicate id skipped` : '') + `, offset → ${end}.`);
+  }
+  // Broken: each event auto-commits; offset committed only after the full batch.
+  function stepBroken(crashAt) {
+    const start = B.offset, end = Math.min(start + BATCH, N);
+    if (start >= N) return;
+    const stop = crashAt === null ? end : start + crashAt;
+    let added = 0;
+    for (let i = start; i < stop; i++) { B.total += log[i].amt; B.counts[i]++; added += log[i].amt; }
+    if (crashAt !== null) {
+      say('b', `broken: crashed at offset ${stop} after applying +${added}; offset commit never happened (still ${start}). Restart will re-apply those events.`);
+      return;
+    }
+    B.offset = end;
+    say('b', `broken: applied offsets ${start}–${end - 1}: +${added}, then committed offset → ${end}.`);
+  }
+
+  function step(crash) {
+    if (C.offset >= N && B.offset >= N) { say('s', 'Both consumers reached the end of the log.'); stopAuto(); render(); return; }
+    const crashAt = crash ? 2 + Math.floor(Math.random() * (BATCH - 2)) : null;
+    if (crash) say('s', `💥 SIGKILL mid-batch (after ${crashAt} of ${BATCH} events).`);
+    if (C.offset < N) stepCorrect(crashAt);
+    if (B.offset < N) stepBroken(crashAt);
+    render();
+  }
+  function replay() {
+    say('s', '⏪ Stored offsets lost/rewound to 0 for both consumers. Replaying the log.');
+    C.offset = 0; B.offset = 0; render();
+  }
+  function stopAuto() { if (auto) { clearInterval(auto); auto = null; $('b-auto').textContent = '▶ Auto-run'; } }
+  function toggleAuto() {
+    if (auto) return stopAuto();
+    $('b-auto').textContent = '⏸ Pause';
+    auto = setInterval(() => step(Math.random() < 0.3), 900);
+  }
+
+  function bar(el, st, isC) {
+    el.innerHTML = '';
+    // Count per event id, so a re-sent duplicate shows up as the double count it is.
+    const perId = {};
+    for (let i = 0; i < N; i++) perId[log[i].id] = (perId[log[i].id] || 0) + st.counts[i];
+    for (let i = 0; i < N; i++) {
+      const d = document.createElement('div');
+      const n = st.counts[i] ? perId[log[i].id] : 0;
+      if (n === 1) d.className = 'x1';
+      else if (n === 2) d.className = 'x2';
+      else if (n >= 3) d.className = 'x3';
+      else if (isC && st.skipped[i]) d.className = 'skip';
+      if (n > 1) d.textContent = '×' + n;
+      if (i === st.offset) d.classList.add('cursor');
+      el.appendChild(d);
+    }
+  }
+  function verdict(el, total, done, applied) {
+    if (!applied) { el.className = 'verdict idle'; el.textContent = 'Waiting to start'; return; }
+    if (total > truth || (done && total !== truth)) {
+      el.className = 'verdict bad';
+      el.textContent = `✗ Wrong: ${total} vs ${truth} (${total > truth ? '+' : ''}${total - truth})`;
+    } else if (done) {
+      el.className = 'verdict ok'; el.textContent = `✓ Exact: ${total} = ${truth}`;
+    } else {
+      el.className = 'verdict idle'; el.textContent = `In progress, no double counting so far`;
+    }
+  }
+  function render() {
+    bar($('bar-c'), C, true); bar($('bar-b'), B, false);
+    $('off-c').textContent = C.offset; $('off-b').textContent = B.offset;
+    $('tot-c').textContent = C.total; $('tot-b').textContent = B.total;
+    $('n-c').textContent = C.counts.reduce((a, b) => a + b, 0);
+    $('n-b').textContent = B.counts.reduce((a, b) => a + b, 0);
+    verdict($('v-c'), C.total, C.offset >= N, C.counts.some(Boolean));
+    // The broken sink is wrong as soon as it over-counts; duplicates make that inevitable by the end.
+    const bDone = B.offset >= N;
+    const bExpectedSoFar = (() => { const seen = new Set(); let s = 0; for (let i = 0; i < N; i++) if (B.counts[i] && !seen.has(log[i].id)) { seen.add(log[i].id); s += log[i].amt; } return s; })();
+    const v = $('v-b');
+    if (!B.counts.some(Boolean)) { v.className = 'verdict idle'; v.textContent = 'Waiting to start'; }
+    else if (B.total !== bExpectedSoFar || (bDone && B.total !== truth)) {
+      v.className = 'verdict bad'; v.textContent = `✗ Double counted: ${B.total}` + (bDone ? ` vs ${truth} (+${B.total - truth})` : ` (should be ${bExpectedSoFar} so far)`);
+    } else if (bDone) { v.className = 'verdict ok'; v.textContent = `✓ ${B.total}`; }
+    else { v.className = 'verdict idle'; v.textContent = 'In progress, OK so far'; }
+    const done = C.offset >= N && B.offset >= N;
+    $('b-step').disabled = done; $('b-crash').disabled = done;
+  }
+
+  $('b-step').onclick = () => step(false);
+  $('b-crash').onclick = () => step(true);
+  $('b-replay').onclick = replay;
+  $('b-auto').onclick = toggleAuto;
+  $('b-reset').onclick = () => { stopAuto(); reset(); };
+  reset();
+})();
+
+/* ---------------- watermark widget ---------------- */
+(() => {
+  const LATENESS = 6, DAYS = 7;          // hours of allowed lateness; days on the board
+  const parts = [
+    { name: 'partition 0', wm: 130, idle: false },
+    { name: 'partition 1', wm: 118, idle: false },
+    { name: 'partition 2', wm: 141, idle: false },
+    { name: 'partition 3', wm: 40, idle: false },
+  ];
+  const rows = document.getElementById('wm-rows');
+  const fmt = h => `day ${Math.floor(h / 24) + 1} ${String(h % 24).padStart(2, '0')}:00`;
+  parts.forEach((p, i) => {
+    const r = document.createElement('div');
+    r.className = 'wm-row';
+    r.innerHTML = `<span class="name">${p.name}</span>
+      <input type="range" min="0" max="${DAYS * 24}" value="${p.wm}" aria-label="${p.name} watermark">
+      <span class="val"></span>
+      <label class="idle"><input type="checkbox"> idle</label>`;
+    r.querySelector('input[type=range]').oninput = e => { p.wm = +e.target.value; draw(); };
+    r.querySelector('input[type=checkbox]').onchange = e => { p.idle = e.target.checked; draw(); };
+    p.el = r; rows.appendChild(r);
+  });
+  const daysEl = document.getElementById('days');
+  function draw() {
+    const live = parts.filter(p => !p.idle);
+    const g = live.length ? Math.min(...live.map(p => p.wm)) : Math.max(...parts.map(p => p.wm));
+    parts.forEach(p => {
+      p.el.querySelector('.val').textContent = fmt(p.wm);
+      p.el.classList.toggle('is-idle', p.idle);
+      p.el.classList.toggle('is-min', !p.idle && p.wm === g);
+    });
+    document.getElementById('wm-g').textContent = fmt(g);
+    daysEl.innerHTML = '';
+    for (let d = 0; d < DAYS; d++) {
+      const closed = g >= (d + 1) * 24 + LATENESS;
+      const el = document.createElement('div');
+      el.className = 'day ' + (closed ? 'closed' : 'open');
+      el.innerHTML = `<b>Day ${d + 1}</b>${closed ? 'closed' : 'open'}`;
+      daysEl.appendChild(el);
+    }
+  }
+  draw();
+})();
+
+/* ---------------- live results from CI ---------------- */
+(() => {
+  const $ = id => document.getElementById(id);
+  const fmtN = n => n.toLocaleString('en-US');
+  const reference = [
+    [100, 1, 1211, 181.8, 282.0, 389.2], [100, 2, 1872, 199.5, 310.0, 372.6], [100, 4, 3864, 265.8, 410.0, 831.7],
+    [500, 1, 2314, 386.5, 570.9, 639.3], [500, 2, 4228, 412.2, 611.4, 735.8], [500, 4, 6429, 461.1, 675.4, 757.2],
+    [2000, 1, 4143, 519.8, 820.8, 1022.3], [2000, 2, 4647, 591.9, 1243.8, 1441.7], [2000, 4, 4146, 471.1, 873.5, 1184.2],
+  ].map(([batch, consumers, eps, p50, p95, p99]) => ({ batch, consumers, eps, p50, p95, p99 }));
+  function benchTable(rows) {
+    const peak = Math.max(...rows.map(r => r.eps));
+    $('bench-body').innerHTML = rows.map(r =>
+      `<tr class="${r.eps === peak ? 'peak' : ''}"><td>${r.batch}</td><td>${r.consumers}</td><td>${fmtN(r.eps)}</td>` +
+      `<td>${r.p50.toFixed(1)}</td><td>${r.p95.toFixed(1)}</td><td>${r.p99.toFixed(1)}</td></tr>`).join('');
+  }
+  benchTable(reference);
+  const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+
+  fetch('data/live.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject()).then(d => {
+    const s = d.steps || {};
+    if (d.repo_url) document.querySelectorAll('.repo-link').forEach(a => { a.href = d.repo_url + (a.dataset.path || ''); });
+    const when = new Date(d.generated_at);
+    const whenStr = when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const sha = (d.commit || '').slice(0, 7);
+    const commitLink = d.repo_url && sha ? `<a href="${d.repo_url}/commit/${d.commit}">${sha}</a>` : sha;
+    $('status-meta').innerHTML = `Last verified ${whenStr} · commit ${commitLink}` +
+      (d.run_url ? ` · <a href="${d.run_url}">CI run log ↗</a>` : '') + ` · ${esc(d.runner || '')}`;
+    if (d.run_url) { const rl = $('run-link'); rl.href = d.run_url; rl.hidden = false; }
+    $('foot-meta').textContent = ` · results regenerated ${whenStr}`;
+
+    const allOk = ['pytest', 'negative_control', 'chaos'].every(k => s[k] && s[k].ok);
+    $('status-dot').className = 'dot ' + (allOk ? 'ok' : 'bad');
+    $('status-title').textContent = allOk ? 'Live: verified in CI against real Redpanda + Postgres' : 'Live CI run: a check failed, see the log';
+
+    if (s.pytest) $('k-tests').textContent = s.pytest.failed ? `${s.pytest.passed}/${s.pytest.passed + s.pytest.failed}` : s.pytest.passed;
+    if (s.chaos) {
+      $('k-chaos').textContent = `${s.chaos.green}/${s.chaos.total}`;
+      $('chaos-summary').innerHTML = `<b>${s.chaos.green}/${s.chaos.total} sessions green</b> in the latest CI run (seed ${d.chaos_seed}).`;
+      if (s.chaos.sessions && s.chaos.sessions.length) {
+        $('chaos-grid').innerHTML = s.chaos.sessions.map(x =>
+          `<div class="${x.ok ? 'ok' : 'bad'}"><b>seed ${x.seed}</b> ${x.ok ? '✓' : '✗'}<br>${x.faults.map(esc).join(' · ')}</div>`).join('');
+        $('chaos-src').textContent = `Each card is one session: its fault mix, then an exact check of six invariants against ground truth. ${s.chaos.seconds}s total.`;
+        $('chaos-live').hidden = false;
+      }
+    }
+    if (s.negative_control && s.negative_control.correct) {
+      const c = s.negative_control.correct, b = s.negative_control.broken;
+      $('k-neg').textContent = c.sum === c.expected ? 'exact' : 'MISMATCH';
+      $('neg-out').textContent =
+        `correct  consumer after replay: sum=${c.sum}  expected=${c.expected}  -> ${c.sum === c.expected ? 'exact [PASS]' : 'MISMATCH'}\n` +
+        (b ? `broken   consumer after replay: sum=${b.sum}  expected=${b.expected}  -> ` +
+             `${b.sum !== b.expected ? 'double-counted (' + (b.sum / b.expected).toFixed(1) + '×)' : 'no failure?!'}` : '');
+    }
+    if (s.bench && s.bench.rows && s.bench.rows.length) {
+      benchTable(s.bench.rows);
+      const peak = s.bench.rows.reduce((a, r) => r.eps > a.eps ? r : a);
+      $('k-eps').textContent = fmtN(peak.eps);
+      $('k-eps-l').textContent = `events/sec peak, p99 ${Math.round(peak.p99)} ms (CI runner)`;
+      $('bench-desc').innerHTML = `${fmtN(s.bench.events)} events, reduced sweep on the GitHub Actions runner (${esc(d.runner || '')}). ` +
+        `The full sweep and the batch-size knee analysis are in <a class="repo-link" href="${(d.repo_url || '') + '/blob/master/RESULTS.md'}">RESULTS.md</a>.`;
+      $('bench-src').textContent = `Source: bench/run_bench.py in CI, ${s.bench.seconds}s.`;
+    }
+    const raw = Object.entries(s).filter(([, v]) => v && v.output).map(([k, v]) =>
+      `<h4 style="margin:16px 0 6px">${esc(k)} <span style="color:${v.ok ? 'var(--good)' : 'var(--bad)'}">${v.ok ? '✓' : '✗'}</span>` +
+      ` <code style="color:var(--muted);font-weight:400">${esc(v.command)}</code></h4><pre class="out">${esc(v.output)}</pre>`).join('');
+    if (raw) { $('raw').innerHTML = raw; $('raw-wrap').hidden = false; }
+    $('results-sub').innerHTML += ` Numbers below are from the run on <b>${whenStr}</b>.`;
+  }).catch(() => { /* no live data (local preview): keep RESULTS.md reference numbers */ });
+})();
+</script>
+</body>
+</html>

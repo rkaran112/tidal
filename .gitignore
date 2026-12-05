@@ -10,3 +10,5 @@ ground_truth.jsonl
 bench/results/
 chaos/_work/
 uv.lock
+site/data/
+site/observability.svg

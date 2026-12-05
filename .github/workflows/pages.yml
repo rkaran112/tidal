@@ -1,0 +1,58 @@
+name: pages
+
+# Builds the public showcase site (site/) and deploys it to GitHub Pages.
+# Before publishing, it runs the real pipeline: Redpanda + Postgres via docker compose
+# (the chaos harness needs the compose container names to `docker pause` them), then the
+# test suite, the negative control, the chaos harness, a reduced benchmark and the mart.
+# The results land in site/data/live.json and appear on the page.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1" # weekly re-verification keeps "last verified" fresh
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TIDAL_KAFKA_BOOTSTRAP: localhost:9092
+      TIDAL_DATABASE_URL: postgresql://tidal:tidal@localhost:5433/tidal
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+      - name: Start Redpanda + Postgres
+        run: docker compose up -d --wait redpanda db
+      - name: Sync deps
+        run: uv sync --dev
+      - name: Migrate
+        run: uv run alembic upgrade head
+      - name: Run pipeline checks and collect results
+        run: uv run python site/collect.py --chaos-sessions 20 --bench-events 20000
+      - name: Assemble site
+        run: cp observability/observability.svg site/ && rm site/collect.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

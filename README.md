@@ -1,5 +1,11 @@
 # tidal
 
+[![ci](https://github.com/rkaran112/tidal/actions/workflows/ci.yml/badge.svg)](https://github.com/rkaran112/tidal/actions/workflows/ci.yml)
+[![pages](https://github.com/rkaran112/tidal/actions/workflows/pages.yml/badge.svg)](https://github.com/rkaran112/tidal/actions/workflows/pages.yml)
+
+**Live site: [rkaran112.github.io/tidal](https://rkaran112.github.io/tidal/)** has an interactive crash-and-replay demo,
+plus chaos, negative-control and benchmark results re-run against real Redpanda + Postgres on every push.
+
 Exactly-once streaming ingestion: a Kafka-compatible source (Redpanda) feeding Python
 consumers that land events in a transactional Postgres sink, with event-time watermarks
 and compensating merges for late data. No Flink, no Spark — the delivery semantics *are*
