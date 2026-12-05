@@ -61,6 +61,7 @@
   section > h2 { font-size: 28px; letter-spacing: -.015em; margin: 0 0 8px; }
   section > p.sub { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .grid2 > * { min-width: 0; }
   @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; }
   .card h3 { margin: 0 0 8px; font-size: 18px; }
@@ -304,8 +305,11 @@
       <div class="card">
         <h3>Negative control</h3>
         <p>The same workload is drained, all stored offsets are rewound to the start, and it is drained again, once through each sink.</p>
-        <pre class="out" id="neg-out">correct  consumer after replay: sum=250605.48  expected=250605.48  -> exact [PASS]
-broken   consumer after replay: sum=1278686.18 expected=403636.19  -> double-counted</pre>
+        <pre class="out" id="neg-out">correct  sum      250605.48
+         expected 250605.48   ✓ exact
+
+broken   sum      1278686.18
+         expected 403636.19   ✗ 3.2× double-counted</pre>
       </div>
       <div class="card">
         <h3>Chaos harness</h3>
@@ -602,10 +606,11 @@ make bench                  # throughput + lag sweep</pre>
     if (s.negative_control && s.negative_control.correct) {
       const c = s.negative_control.correct, b = s.negative_control.broken;
       $('k-neg').textContent = c.sum === c.expected ? 'exact' : 'MISMATCH';
+      const pad = x => String(x).padEnd(11);
       $('neg-out').textContent =
-        `correct  consumer after replay: sum=${c.sum}  expected=${c.expected}  -> ${c.sum === c.expected ? 'exact [PASS]' : 'MISMATCH'}\n` +
-        (b ? `broken   consumer after replay: sum=${b.sum}  expected=${b.expected}  -> ` +
-             `${b.sum !== b.expected ? 'double-counted (' + (b.sum / b.expected).toFixed(1) + '×)' : 'no failure?!'}` : '');
+        `correct  sum      ${pad(c.sum)}\n         expected ${pad(c.expected)} ${c.sum === c.expected ? '✓ exact' : '✗ MISMATCH'}` +
+        (b ? `\n\nbroken   sum      ${pad(b.sum)}\n         expected ${pad(b.expected)} ` +
+             (b.sum !== b.expected ? `✗ ${(b.sum / b.expected).toFixed(1)}× double-counted` : 'no failure?!') : '');
     }
     if (s.bench && s.bench.rows && s.bench.rows.length) {
       benchTable(s.bench.rows);
